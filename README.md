@@ -1,19 +1,20 @@
 # own.ai
 
-An Android app project for a fully offline assistant targeting Qwen3-4B in GGUF Q3_K_M format.
+Android-first offline AI assistant project using Python + Kivy + Buildozer, following the Android packaging approach used by the DailyTask project.
 
-## Current state
-
-The repository now contains an Android application scaffold and a GitHub Actions workflow that builds and uploads a debug APK. The current app can select a GGUF file, but **native llama.cpp inference is not connected yet**. This first APK is a UI/build validation, not a working local AI assistant.
-
-## Model
-
-The Qwen3-4B Q3_K_M GGUF model is a separate large download/import. It is not bundled inside the APK because model files are multi-gigabyte assets and device memory/storage requirements vary.
+## Target
+- App: own.ai
+- Model target: Qwen3-4B GGUF, Q3_K_M
+- Android ABI: arm64-v8a
+- Minimum Android API: 26
+- No app-owned API server or cloud inference
 
 ## Build
+GitHub Actions builds on every push to main, or manually from Actions → Build own.ai APK → Run workflow. The APK artifact is named own-ai-arm64-debug-apk.
 
-Pushes to `main` and manual runs from the Actions tab trigger `.github/workflows/android.yml`. After a successful run, download the `own-ai-debug-apk` artifact from that run.
+The workflow uses Buildozer/python-for-android to provision the Android SDK and NDK. It does not call sdkmanager directly.
 
-## Next engineering step
+## Current implementation stage
+This commit replaces the earlier Kotlin/Gradle starter with the DailyTask-style Python/Kivy/Buildozer project structure. It provides the app shell, local state persistence, crash logging, and a GGUF file-selection UI.
 
-Integrate llama.cpp for Android (ARM64), connect the selected model file through the Android content resolver, and implement local prompt generation. No hosted inference API is intended.
+Important: the native llama.cpp inference engine is not included yet. This APK is a build-and-startup foundation, not a functioning Qwen chat assistant. The next development step is compiling and packaging the Android ARM64 llama.cpp native library and connecting the chat UI to it.
