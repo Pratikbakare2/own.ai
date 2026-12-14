@@ -1,18 +1,19 @@
 # own.ai
 
-A fully offline Android AI chat app targeting Qwen3-4B in GGUF Q3_K_M format.
+An Android app project for a fully offline assistant targeting Qwen3-4B in GGUF Q3_K_M format.
 
-## Project goals
+## Current state
 
-- Run inference locally on the Android device; no hosted API.
-- Import a compatible GGUF model into app storage.
-- Keep chat and model data on-device.
-- Build Android APKs automatically with GitHub Actions.
+The repository now contains an Android application scaffold and a GitHub Actions workflow that builds and uploads a debug APK. The current app can select a GGUF file, but **native llama.cpp inference is not connected yet**. This first APK is a UI/build validation, not a working local AI assistant.
 
 ## Model
 
-The Qwen3-4B Q3_K_M GGUF model is a separate large download/import. It is not bundled inside the APK because model files are multi-gigabyte assets and device storage/RAM requirements vary.
+The Qwen3-4B Q3_K_M GGUF model is a separate large download/import. It is not bundled inside the APK because model files are multi-gigabyte assets and device memory/storage requirements vary.
 
-## Status
+## Build
 
-Initial repository setup. The Android application and native inference integration must be added before this can produce a functional AI chat APK.
+Pushes to `main` and manual runs from the Actions tab trigger `.github/workflows/android.yml`. After a successful run, download the `own-ai-debug-apk` artifact from that run.
+
+## Next engineering step
+
+Integrate llama.cpp for Android (ARM64), connect the selected model file through the Android content resolver, and implement local prompt generation. No hosted inference API is intended.
