@@ -37,6 +37,7 @@ class OwnAIApp(App):
         self.state_path = self.data_dir / "ownai_state.json"
         self.logger = None
         self.model_path = ""
+        self.model_name = ""
         self.messages = []
         self._load_state()
         if AppLogger:
@@ -59,6 +60,7 @@ class OwnAIApp(App):
         try:
             state = json.loads(self.state_path.read_text(encoding="utf-8"))
             self.model_path = state.get("model_path", "")
+            self.model_name = state.get("model_name", "")
             self.messages = state.get("messages", [])[-100:]
         except Exception:
             self.model_path, self.messages = "", []
@@ -67,6 +69,7 @@ class OwnAIApp(App):
         try:
             self.state_path.write_text(json.dumps({
                 "model_path": self.model_path,
+                "model_name": self.model_name,
                 "messages": self.messages[-100:],
             }, ensure_ascii=False, indent=2), encoding="utf-8")
         except Exception as exc:
@@ -119,7 +122,7 @@ class OwnAIApp(App):
             text="Your private AI assistant. Designed to work fully offline.",
             size_hint_y=None, height=dp(42), color=COLORS["muted"]))
         self.root_box.add_widget(self.heading("Local model", 18))
-        name = Path(self.model_path).name if self.model_path else "No GGUF model selected"
+        name = self.model_name or (Path(self.model_path).name if self.model_path else "No GGUF model selected")
         self.root_box.add_widget(Label(text=name, size_hint_y=None, height=dp(44),
                                        color=COLORS["navy"], halign="left"))
         self.root_box.add_widget(self.make_button("Choose Qwen3-4B GGUF model", self.choose_model))
@@ -132,28 +135,127 @@ class OwnAIApp(App):
             size_hint_y=None, height=dp(62), color=COLORS["red"]))
 
     def choose_model(self):
+        # Android's normal file picker uses the Storage Access Framework.
+        # This works with Android's scoped-storage rules and lets the user
+        # browse Downloads and other document providers.
+        if self._is_android():
+            try:
+                from jnius import autoclass
+                from android import activity
+
+                self._pending_model_pick = True
+                Intent = autoclass("android.content.Intent")
+                intent = Intent("android.intent.action.OPEN_DOCUMENT")
+                intent.addCategory("android.intent.category.OPENABLE")
+                intent.setType("*/*")
+                intent.putExtra("android.intent.extra.TITLE", "Choose a GGUF model")
+                activity.bind(on_activity_result=self._on_model_picker_result)
+                activity.startActivityForResult(intent, 1701)
+                return
+            except Exception as exc:
+                self._log_error("ANDROID_FILE_PICKER_FAILED", exc)
+                self.message("File picker unavailable", str(exc))
+                return
+
+        # Desktop fallback for development/testing.
         chooser = FileChooserListView(path=str(Path.home()), filters=["*.gguf"],
                                       dirselect=False, size_hint=(1, 1))
         layout = BoxLayout(orientation="vertical", spacing=dp(8), padding=dp(8))
         layout.add_widget(chooser)
         controls = BoxLayout(size_hint_y=None, height=dp(46), spacing=dp(8))
         popup = Popup(title="Select a GGUF model", content=layout,
-                      size_hint=(0.96, 0.88), auto_dismiss=False)
+                      size_hint=(0.96, 0.88), auto_dismiss=True)
         cancel, select = Button(text="Cancel"), Button(text="Use selected file")
         controls.add_widget(cancel)
         controls.add_widget(select)
         layout.add_widget(controls)
         cancel.bind(on_release=popup.dismiss)
+
         def choose(*_):
             if not chooser.selection:
                 self.message("No file selected", "Choose a .gguf model file first.")
                 return
-            self.model_path = chooser.selection[0]
+            selected = chooser.selection[0]
+            if not selected.lower().endswith(".gguf"):
+                self.message("Unsupported file", "Please select a .gguf model file.")
+                return
+            self.model_path = selected
+            self.model_name = Path(selected).name
             self._save_state()
             popup.dismiss()
             self.show_home()
+
         select.bind(on_release=choose)
         popup.open()
+
+    def _is_android(self):
+        try:
+            from kivy.utils import platform
+            return platform == "android"
+        except Exception:
+            return False
+
+    def _on_model_picker_result(self, request_code, result_code, intent):
+        if request_code != 1701:
+            return
+        try:
+            from android import activity
+            activity.unbind(on_activity_result=self._on_model_picker_result)
+        except Exception:
+            pass
+        if result_code != -1 or intent is None:
+            self._pending_model_pick = False
+            return
+        try:
+            uri = intent.getData()
+            if uri is None:
+                self.message("No file selected", "Choose a GGUF model file.")
+                return
+            uri_text = str(uri.toString())
+            display_name = self._get_document_name(uri)
+            if not display_name.lower().endswith(".gguf"):
+                self.message("Unsupported file", "Please select a .gguf model file.")
+                return
+            # Keep the SAF content URI. Android grants the app access to this
+            # selected document without broad storage permissions.
+            try:
+                from jnius import autoclass
+                PythonActivity = autoclass("org.kivy.android.PythonActivity")
+                flags = intent.getFlags()
+                read_flag = autoclass("android.content.Intent").FLAG_GRANT_READ_URI_PERMISSION
+                persist_flag = autoclass("android.content.Intent").FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                PythonActivity.mActivity.getContentResolver().takePersistableUriPermission(
+                    uri, flags & (read_flag | persist_flag))
+            except Exception:
+                pass
+            self.model_path = uri_text
+            self.model_name = display_name
+            self._save_state()
+            self.show_home()
+        except Exception as exc:
+            self._log_error("MODEL_SELECTION_FAILED", exc)
+            self.message("Could not select model", str(exc))
+        finally:
+            self._pending_model_pick = False
+
+    def _get_document_name(self, uri):
+        try:
+            from jnius import autoclass
+            PythonActivity = autoclass("org.kivy.android.PythonActivity")
+            resolver = PythonActivity.mActivity.getContentResolver()
+            columns = autoclass("android.provider.OpenableColumns")
+            cursor = resolver.query(uri, None, None, None, None)
+            if cursor is not None:
+                try:
+                    if cursor.moveToFirst():
+                        index = cursor.getColumnIndex(columns.DISPLAY_NAME)
+                        if index >= 0:
+                            return str(cursor.getString(index))
+                finally:
+                    cursor.close()
+        except Exception as exc:
+            self._log_error("MODEL_NAME_LOOKUP_FAILED", exc)
+        return str(uri.getLastPathSegment() or "selected-model.gguf")
 
     def show_chat(self):
         self.clear()
