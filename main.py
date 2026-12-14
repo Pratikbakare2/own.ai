@@ -145,16 +145,17 @@ class OwnAIApp(App):
 
                 self._pending_model_pick = True
                 Intent = autoclass("android.content.Intent")
-                intent = Intent("android.intent.action.OPEN_DOCUMENT")
-                intent.addCategory("android.intent.category.OPENABLE")
+                intent = Intent(Intent.ACTION_OPEN_DOCUMENT)
+                intent.addCategory(Intent.CATEGORY_OPENABLE)
                 intent.setType("*/*")
                 intent.putExtra("android.intent.extra.TITLE", "Choose a GGUF model")
                 activity.bind(on_activity_result=self._on_model_picker_result)
-                activity.startActivityForResult(intent, 1701)
+                PythonActivity = autoclass("org.kivy.android.PythonActivity")
+                PythonActivity.mActivity.startActivityForResult(intent, 1701)
                 return
             except Exception as exc:
                 self._log_error("ANDROID_FILE_PICKER_FAILED", exc)
-                self.message("File picker unavailable", str(exc))
+                self.message("File picker unavailable", "{}: {}".format(type(exc).__name__, exc))
                 return
 
         # Desktop fallback for development/testing.
