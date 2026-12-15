@@ -288,7 +288,7 @@ class OwnAIApp(App):
         self.root_box.add_widget(self.make_button("Send", self.send_message))
         if not self.model_path:
             self.root_box.add_widget(Label(
-                text="Select a GGUF model on the Home screen. The inference engine is not available yet.",
+                text="Select a GGUF model on the Home screen, then load it before chatting.",
                 size_hint_y=None, height=dp(52), color=COLORS["red"]))
 
     def _add_message(self, role, text):
