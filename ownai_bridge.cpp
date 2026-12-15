@@ -48,7 +48,7 @@ const char * ownai_generate(const char * user_text, int max_tokens) {
     if (!g_model || !g_ctx) { g_error = "Load a GGUF model first."; return nullptr; }
     if (!user_text) { g_error = "Message is empty."; return nullptr; }
 
-    std::string prompt = "<|im_start|>system\nYou are own.ai, a helpful assistant. Answer clearly and accurately.<|im_end|>\n<|im_start|>user\n";
+    std::string prompt = "<|im_start|>system\nYou are own.ai, a helpful assistant. Answer clearly and accurately. Do not show private reasoning. Give only the final answer. /no_think<|im_end|>\n<|im_start|>user\n";
     prompt += user_text;
     prompt += "<|im_end|>\n<|im_start|>assistant\n";
 
@@ -91,7 +91,7 @@ const char * ownai_generate(const char * user_text, int max_tokens) {
         llama_token token = llama_sampler_sample(g_sampler, g_ctx, -1);
         llama_sampler_accept(g_sampler, token);
         if (llama_vocab_is_eog(vocab, token)) break;
-        int32_t bytes = llama_token_to_piece(vocab, token, piece, sizeof(piece), 0, true);
+        int32_t bytes = llama_token_to_piece(vocab, token, piece, sizeof(piece), 0, false);
         if (bytes > 0) g_reply.append(piece, (size_t)bytes);
         llama_batch batch = llama_batch_get_one(&token, 1);
         if (llama_decode(g_ctx, batch) != 0) break;
