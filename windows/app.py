@@ -58,7 +58,7 @@ def load_model():
             llm = None
             model_path = path
             # 1.5B Q4 is recommended for 8 GB RAM. 4B may be slow or memory constrained.
-            llm = Llama(model_path=path, n_ctx=2048, n_threads=4, n_batch=128, verbose=False)
+            llm = Llama(model_path=path, n_ctx=4096, n_threads=4, n_batch=128, verbose=False)
             save_state()
         return jsonify({"ok": True, "model": Path(path).name})
     except Exception as exc:
@@ -74,20 +74,23 @@ def chat():
         return jsonify({"error": "Type a message first."}), 400
     if llm is None:
         return jsonify({"error": "Load a GGUF model first."}), 400
-    messages = [{"role": "system", "content": "You are own.ai, a creative writing and roleplay assistant. Follow the user's requested genre, characters, point of view and continuity. Keep fictional characters adults and interactions consensual. Do not reveal private chain-of-thought. When useful, provide a brief user-facing explanation of your approach inside <reasoning_summary>...</reasoning_summary>, followed by the finished response. Keep the summary concise and do not include hidden internal reasoning."}]
+    messages = [{"role": "system", "content": "You are own.ai, a creative writing and roleplay assistant. Follow the user's requested genre, characters, point of view and continuity. Keep fictional characters adults and interactions consensual. Never output private reasoning, analysis, or <think> tags. Provide only the finished answer. Keep responses complete and continue naturally when the user asks for more."}]
     with lock:
         recent = history[-12:]
         messages.extend(recent)
-        model_prompt = prompt + ("\n/think" if enable_thinking else "\n/no_think")
+        model_prompt = prompt
         messages.append({"role": "user", "content": model_prompt})
         try:
-            result = llm.create_chat_completion(messages=messages, max_tokens=384, temperature=0.8, top_p=0.9)
+            result = llm.create_chat_completion(messages=messages, max_tokens=1024, temperature=0.8, top_p=0.9)
             answer = result["choices"][0]["message"]["content"].strip()
             import re
+            # Never display raw model reasoning. Some Qwen builds put it in <think> tags.
+            answer = re.sub(r"<think>.*?</think>", "", answer, flags=re.IGNORECASE | re.DOTALL).strip()
             summary_match = re.search(r"<reasoning_summary>(.*?)</reasoning_summary>", answer, flags=re.IGNORECASE | re.DOTALL)
             reasoning_summary = summary_match.group(1).strip() if summary_match else ""
             if summary_match:
                 answer = (answer[:summary_match.start()] + answer[summary_match.end():]).strip()
+            answer = re.sub(r"</?think>", "", answer, flags=re.IGNORECASE).strip()
             history.extend([{"role":"user","content":model_prompt},{"role":"assistant","content":answer}])
             history = history[-100:]
             save_state()
