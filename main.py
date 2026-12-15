@@ -410,7 +410,6 @@ class OwnAIApp(App):
                 with os.fdopen(fd, "w", encoding="utf-8") as target:
                     target.write(self._pending_training_export)
                     target.flush()
-                os.fsync(target.fileno())
             finally:
                 pfd.close()
             self.message("Export complete", "Training JSON saved to your selected location.")
