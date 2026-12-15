@@ -77,6 +77,7 @@ class OwnAIApp(App):
             self.model_path = state.get("model_path", "")
             self.model_name = state.get("model_name", "")
             self.chats = state.get("chats", [])
+            self.training_examples = state.get("training_examples", [])
             self.active_chat_id = state.get("active_chat_id", "")
             # Migrate older installs that stored one flat messages list.
             if not self.chats:
@@ -96,6 +97,7 @@ class OwnAIApp(App):
             self.messages = active.setdefault("messages", [])
         except Exception:
             self.model_path, self.model_name = "", ""
+            self.training_examples = []
             self.chats = [{"id": datetime.now().strftime("%Y%m%d%H%S"), "title": "New chat", "messages": []}]
             self.active_chat_id = self.chats[0]["id"]
             self.messages = self.chats[0]["messages"]
@@ -110,6 +112,7 @@ class OwnAIApp(App):
                 "model_name": self.model_name,
                 "active_chat_id": self.active_chat_id,
                 "chats": self.chats,
+                "training_examples": self.training_examples,
             }, ensure_ascii=False, indent=2), encoding="utf-8")
         except Exception as exc:
             self._log_error("STATE_SAVE_FAILED", exc)
@@ -182,12 +185,237 @@ class OwnAIApp(App):
         self.root_box.add_widget(self.make_button("Choose Qwen3-4B GGUF model", self.choose_model))
         self.root_box.add_widget(self.make_button("Load model for offline chat", self.load_model, COLORS["navy"]))
         self.root_box.add_widget(self.make_button("Open chat", self.show_chat, COLORS["green"]))
+        self.root_box.add_widget(self.make_button("Training Data", self.show_training_data, COLORS["navy"]))
         self.root_box.add_widget(Label(
             text="Target model: Qwen3-4B · GGUF · Q3_K_M\nNo cloud API or internet connection is intended.",
             size_hint_y=None, height=dp(64), color=COLORS["muted"]))
         self.root_box.add_widget(Label(
             text=("Model is loaded and ready for offline chat." if self.model_loaded else "Select your GGUF file, then tap Load model. First load can take several minutes."),
             size_hint_y=None, height=dp(62), color=COLORS["red"]))
+
+    def _save_training_dataset(self):
+        path = self.data_dir / "training_data.json"
+        path.write_text(json.dumps(self.training_examples, ensure_ascii=False, indent=2), encoding="utf-8")
+        self._save_state()
+
+    def show_training_data(self):
+        self.clear()
+        top = BoxLayout(size_hint_y=None, height=dp(48), spacing=dp(8))
+        back = Button(text="‹ Home", size_hint_x=None, width=dp(82),
+                      background_normal="", background_color=COLORS["bg"], color=COLORS["blue"])
+        back.bind(on_release=lambda *_: self.show_home())
+        top.add_widget(back)
+        top.add_widget(self.heading("Training Data", 21))
+        self.root_box.add_widget(top)
+        self.root_box.add_widget(Label(
+            text="Create question-and-answer examples. Data stays on this phone.",
+            size_hint_y=None, height=dp(48), color=COLORS["muted"]))
+        actions = BoxLayout(size_hint_y=None, height=dp(46), spacing=dp(6))
+        actions.add_widget(self.make_button("+ Add", self.add_training_example, height=44))
+        actions.add_widget(self.make_button("Import JSON", self.import_training_json, COLORS["navy"], 44))
+        actions.add_widget(self.make_button("Export JSON", self.export_training_json, COLORS["green"], 44))
+        self.root_box.add_widget(actions)
+        self.root_box.add_widget(Label(
+            text="Saved examples: {}".format(len(self.training_examples)),
+            size_hint_y=None, height=dp(32), color=COLORS["muted"]))
+        scroll = ScrollView(do_scroll_x=False)
+        listing = GridLayout(cols=1, spacing=dp(8), size_hint_y=None, padding=[0, dp(4), 0, dp(8)])
+        listing.bind(minimum_height=listing.setter("height"))
+        if not self.training_examples:
+            listing.add_widget(Label(text="No examples yet. Tap Add to create one.",
+                                     size_hint_y=None, height=dp(80), color=COLORS["muted"]))
+        for index, item in enumerate(self.training_examples):
+            card = BoxLayout(orientation="vertical", size_hint_y=None, height=dp(112), padding=dp(8))
+            card.add_widget(Label(text="{}. {}".format(index + 1, item.get("instruction", "")),
+                                  color=COLORS["navy"], bold=True, halign="left",
+                                  size_hint_y=None, height=dp(38)))
+            card.add_widget(Label(text=item.get("output", "")[:120], color=COLORS["muted"],
+                                  halign="left", size_hint_y=None, height=dp(34)))
+            controls = BoxLayout(size_hint_y=None, height=dp(32), spacing=dp(6))
+            edit = Button(text="Edit")
+            delete = Button(text="Delete", background_normal="", background_color=COLORS["red"])
+            edit.bind(on_release=lambda _, i=index: self.add_training_example(i))
+            delete.bind(on_release=lambda _, i=index: self.delete_training_example(i))
+            controls.add_widget(edit)
+            controls.add_widget(delete)
+            card.add_widget(controls)
+            listing.add_widget(card)
+        scroll.add_widget(listing)
+        self.root_box.add_widget(scroll)
+
+    def add_training_example(self, index=None):
+        old = self.training_examples[index] if index is not None else {}
+        panel = BoxLayout(orientation="vertical", spacing=dp(8), padding=dp(10))
+        question = TextInput(text=old.get("instruction", ""), hint_text="Question / instruction",
+                             multiline=False, size_hint_y=None, height=dp(48))
+        context = TextInput(text=old.get("input", ""), hint_text="Optional context",
+                            size_hint_y=None, height=dp(68))
+        answer = TextInput(text=old.get("output", ""), hint_text="Ideal answer")
+        panel.add_widget(question)
+        panel.add_widget(context)
+        panel.add_widget(answer)
+        controls = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(8))
+        popup = Popup(title="Training example", content=panel, size_hint=(0.94, 0.82), auto_dismiss=False)
+        cancel = Button(text="Cancel")
+        save = Button(text="Save", background_normal="", background_color=COLORS["green"])
+        cancel.bind(on_release=popup.dismiss)
+        def save_item(*_):
+            if not question.text.strip() or not answer.text.strip():
+                self.message("Missing information", "Enter a question and an ideal answer.")
+                return
+            row = {"instruction": question.text.strip(), "input": context.text.strip(),
+                   "output": answer.text.strip()}
+            if index is None:
+                self.training_examples.append(row)
+            else:
+                self.training_examples[index] = row
+            self._save_training_dataset()
+            popup.dismiss()
+            self.show_training_data()
+        save.bind(on_release=save_item)
+        controls.add_widget(cancel)
+        controls.add_widget(save)
+        panel.add_widget(controls)
+        popup.open()
+
+    def delete_training_example(self, index):
+        if 0 <= index < len(self.training_examples):
+            del self.training_examples[index]
+            self._save_training_dataset()
+            self.show_training_data()
+
+    def _normalize_training_json(self, data):
+        if isinstance(data, dict):
+            data = data.get("examples", data.get("data", [data]))
+        if not isinstance(data, list):
+            raise ValueError("Expected a JSON list of examples.")
+        rows = []
+        for item in data:
+            if not isinstance(item, dict):
+                continue
+            q = item.get("instruction", item.get("question", item.get("prompt", "")))
+            a = item.get("output", item.get("answer", item.get("response", "")))
+            c = item.get("input", item.get("context", ""))
+            if str(q).strip() and str(a).strip():
+                rows.append({"instruction": str(q).strip(), "input": str(c).strip(),
+                             "output": str(a).strip()})
+        if not rows:
+            raise ValueError("No valid question-and-answer examples found.")
+        return rows
+
+    def import_training_json(self):
+        if self._is_android():
+            try:
+                from jnius import autoclass
+                from android import activity
+                Intent = autoclass("android.content.Intent")
+                intent = Intent(Intent.ACTION_OPEN_DOCUMENT)
+                intent.addCategory(Intent.CATEGORY_OPENABLE)
+                intent.setType("application/json")
+                activity.bind(on_activity_result=self._on_training_import_result)
+                autoclass("org.kivy.android.PythonActivity").mActivity.startActivityForResult(intent, 1702)
+                return
+            except Exception as exc:
+                self.message("Import unavailable", str(exc))
+                return
+        chooser = FileChooserListView(path=str(Path.home()), filters=["*.json"], dirselect=False)
+        panel = BoxLayout(orientation="vertical", spacing=dp(8), padding=dp(8))
+        panel.add_widget(chooser)
+        popup = Popup(title="Import JSON", content=panel, size_hint=(0.95, 0.85))
+        choose = Button(text="Import selected file", size_hint_y=None, height=dp(44))
+        def do_import(*_):
+            if chooser.selection:
+                self._import_training_path(chooser.selection[0], popup)
+            else:
+                self.message("Select a file", "Choose a JSON file first.")
+        choose.bind(on_release=do_import)
+        panel.add_widget(choose)
+        popup.open()
+
+    def _import_training_path(self, path, popup=None):
+        try:
+            rows = self._normalize_training_json(json.loads(Path(path).read_text(encoding="utf-8")))
+            self.training_examples.extend(rows)
+            self._save_training_dataset()
+            if popup:
+                popup.dismiss()
+            self.message("Import complete", "Imported {} examples.".format(len(rows)))
+            self.show_training_data()
+        except Exception as exc:
+            self.message("Import failed", str(exc))
+
+    def _on_training_import_result(self, request_code, result_code, intent):
+        try:
+            from android import activity
+            activity.unbind(on_activity_result=self._on_training_import_result)
+        except Exception:
+            pass
+        if request_code != 1702 or result_code != -1 or intent is None:
+            return
+        try:
+            from jnius import autoclass
+            uri = intent.getData()
+            pfd = autoclass("org.kivy.android.PythonActivity").mActivity.getContentResolver().openFileDescriptor(uri, "r")
+            fd = os.dup(pfd.getFd())
+            try:
+                with os.fdopen(fd, "r", encoding="utf-8") as source:
+                    rows = self._normalize_training_json(json.load(source))
+            finally:
+                pfd.close()
+            self.training_examples.extend(rows)
+            self._save_training_dataset()
+            self.message("Import complete", "Imported {} examples.".format(len(rows)))
+            self.show_training_data()
+        except Exception as exc:
+            self.message("Import failed", str(exc))
+
+    def export_training_json(self):
+        if not self.training_examples:
+            self.message("Nothing to export", "Add or import examples first.")
+            return
+        self._pending_training_export = json.dumps(self.training_examples, ensure_ascii=False, indent=2)
+        if self._is_android():
+            try:
+                from jnius import autoclass
+                from android import activity
+                Intent = autoclass("android.content.Intent")
+                intent = Intent(Intent.ACTION_CREATE_DOCUMENT)
+                intent.addCategory(Intent.CATEGORY_OPENABLE)
+                intent.setType("application/json")
+                intent.putExtra(Intent.EXTRA_TITLE, "ownai_training_data.json")
+                activity.bind(on_activity_result=self._on_training_export_result)
+                autoclass("org.kivy.android.PythonActivity").mActivity.startActivityForResult(intent, 1703)
+                return
+            except Exception as exc:
+                self.message("Export unavailable", str(exc))
+                return
+        path = self.data_dir / "ownai_training_data.json"
+        path.write_text(self._pending_training_export, encoding="utf-8")
+        self.message("JSON saved", str(path))
+
+    def _on_training_export_result(self, request_code, result_code, intent):
+        try:
+            from android import activity
+            activity.unbind(on_activity_result=self._on_training_export_result)
+        except Exception:
+            pass
+        if request_code != 1703 or result_code != -1 or intent is None:
+            return
+        try:
+            from jnius import autoclass
+            uri = intent.getData()
+            pfd = autoclass("org.kivy.android.PythonActivity").mActivity.getContentResolver().openFileDescriptor(uri, "w")
+            fd = os.dup(pfd.getFd())
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as target:
+                    target.write(self._pending_training_export)
+                    target.flush()
+                os.fsync(target.fileno())
+            finally:
+                pfd.close()
+            self.message("Export complete", "Training JSON saved to your selected location.")
+        except Exception as exc:
+            self.message("Export failed", str(exc))
 
     def choose_model(self):
         # Android's normal file picker uses the Storage Access Framework.
