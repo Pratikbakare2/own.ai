@@ -75,6 +75,24 @@ class OfflineModelEngine:
             raise RuntimeError(error.decode("utf-8", "replace") if error else "Model load failed.")
         return model_path
 
+    @staticmethod
+    def _clean_response(text):
+        # Qwen3 may return explicit reasoning markers. Never show that section
+        # in the user-facing chat, even if the model ignores /no_think.
+        text = str(text or "")
+        lower = text.lower()
+        while "<think>" in lower:
+            start = lower.find("<think>")
+            end = lower.find("</think>", start)
+            if end < 0:
+                text = text[:start]
+                break
+            text = text[:start] + text[end + len("</think>"):]
+            lower = text.lower()
+        for token in ("<|im_start|>", "<|im_end|>", "<|endoftext|>", "<|end|>", "<|assistant|>"):
+            text = text.replace(token, "")
+        return text.strip()
+
     def generate(self, prompt, max_tokens=256):
         if self.bridge is None:
             raise RuntimeError("Load the model before sending a message.")
@@ -82,7 +100,7 @@ class OfflineModelEngine:
         if result is None:
             error = self.bridge.ownai_last_error()
             raise RuntimeError(error.decode("utf-8", "replace") if error else "Inference failed.")
-        return result.decode("utf-8", "replace")
+        return self._clean_response(result.decode("utf-8", "replace"))
 
     def unload(self):
         if self.bridge is not None:
