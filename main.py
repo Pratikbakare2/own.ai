@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 from datetime import datetime
 import threading
@@ -208,7 +209,7 @@ class OwnAIApp(App):
         top.add_widget(self.heading("Training Data", 21))
         self.root_box.add_widget(top)
         self.root_box.add_widget(Label(
-            text="Create question-and-answer examples. Data stays on this phone.",
+            text="Curate story examples for optional in-context guidance. This does not train model weights.",
             size_hint_y=None, height=dp(48), color=COLORS["muted"]))
         actions = BoxLayout(size_hint_y=None, height=dp(46), spacing=dp(6))
         actions.add_widget(self.make_button("+ Add", self.add_training_example, height=44))
@@ -225,18 +226,22 @@ class OwnAIApp(App):
             listing.add_widget(Label(text="No examples yet. Tap Add to create one.",
                                      size_hint_y=None, height=dp(80), color=COLORS["muted"]))
         for index, item in enumerate(self.training_examples):
-            card = BoxLayout(orientation="vertical", size_hint_y=None, height=dp(112), padding=dp(8))
+            card = BoxLayout(orientation="vertical", size_hint_y=None, height=dp(144), padding=dp(8))
             card.add_widget(Label(text="{}. {}".format(index + 1, item.get("instruction", "")),
                                   color=COLORS["navy"], bold=True, halign="left",
                                   size_hint_y=None, height=dp(38)))
             card.add_widget(Label(text=item.get("output", "")[:120], color=COLORS["muted"],
                                   halign="left", size_hint_y=None, height=dp(34)))
-            controls = BoxLayout(size_hint_y=None, height=dp(32), spacing=dp(6))
+            controls = BoxLayout(size_hint_y=None, height=dp(34), spacing=dp(5))
             edit = Button(text="Edit")
+            use = Button(text=("In chat: ON" if item.get("approved_for_context") else "In chat: OFF"),
+                         background_normal="", background_color=(COLORS["green"] if item.get("approved_for_context") else COLORS["muted"]))
             delete = Button(text="Delete", background_normal="", background_color=COLORS["red"])
             edit.bind(on_release=lambda _, i=index: self.add_training_example(i))
+            use.bind(on_release=lambda _, i=index: self.toggle_training_example(i))
             delete.bind(on_release=lambda _, i=index: self.delete_training_example(i))
             controls.add_widget(edit)
+            controls.add_widget(use)
             controls.add_widget(delete)
             card.add_widget(controls)
             listing.add_widget(card)
@@ -264,7 +269,8 @@ class OwnAIApp(App):
                 self.message("Missing information", "Enter a question and an ideal answer.")
                 return
             row = {"instruction": question.text.strip(), "input": context.text.strip(),
-                   "output": answer.text.strip()}
+                   "output": answer.text.strip(),
+                   "approved_for_context": bool(old.get("approved_for_context", False))}
             if index is None:
                 self.training_examples.append(row)
             else:
@@ -277,6 +283,13 @@ class OwnAIApp(App):
         controls.add_widget(save)
         panel.add_widget(controls)
         popup.open()
+
+    def toggle_training_example(self, index):
+        if 0 <= index < len(self.training_examples):
+            item = self.training_examples[index]
+            item["approved_for_context"] = not bool(item.get("approved_for_context", False))
+            self._save_training_dataset()
+            self.show_training_data()
 
     def delete_training_example(self, index):
         if 0 <= index < len(self.training_examples):
@@ -298,7 +311,8 @@ class OwnAIApp(App):
             c = item.get("input", item.get("context", ""))
             if str(q).strip() and str(a).strip():
                 rows.append({"instruction": str(q).strip(), "input": str(c).strip(),
-                             "output": str(a).strip()})
+                             "output": str(a).strip(),
+                             "approved_for_context": bool(item.get("approved_for_context", False))})
         if not rows:
             raise ValueError("No valid question-and-answer examples found.")
         return rows
@@ -743,6 +757,38 @@ class OwnAIApp(App):
             self.message("Model ready", "Qwen3-4B is loaded. Chat can now run offline.")
             self.show_home()
 
+    def _build_chat_prompt(self):
+        # Only examples explicitly approved by the user are eligible for prompt retrieval.
+        approved = [x for x in self.training_examples
+                    if x.get("approved_for_context") and x.get("instruction") and x.get("output")]
+        approved = approved[-2:]
+        parts = [
+            "<|im_start|>system\n"
+            "You are own.ai, an offline creative writing and roleplay assistant. "
+            "Follow the user's requested language, genre, characters, point of view, tense, "
+            "and scene continuity. For fictional intimate roleplay, keep every character an adult "
+            "and interactions consensual. Do not moralize or replace a permitted creative-writing "
+            "request with generic advice. If a request crosses a safety boundary, briefly explain "
+            "and offer a safe alternative. Do not reveal private reasoning; provide the finished response. "
+            "/no_think<|im_end|>"
+        ]
+        for example in approved:
+            user_text = example["instruction"]
+            if example.get("input"):
+                user_text += "\nContext:\n" + example["input"]
+            parts.append("<|im_start|>user\n" + user_text + "<|im_end|>")
+            parts.append("<|im_start|>assistant\n" + example["output"] + "<|im_end|>")
+        # Include a bounded recent conversation so follow-up turns have context.
+        for item in self.messages[-8:]:
+            role = item.get("role", "")
+            if role not in ("user", "assistant"):
+                continue
+            body = str(item.get("text", "")).strip()
+            if body:
+                parts.append("<|im_start|>" + role + "\n" + body + "<|im_end|>")
+        parts.append("<|im_start|>assistant\n")
+        return "\n".join(parts)
+
     def send_message(self):
         text = self.input_box.text.strip()
         if not text:
@@ -760,11 +806,12 @@ class OwnAIApp(App):
         self._add_message("user", text)
         self.input_box.text = ""
         self._save_state()
+        prompt = self._build_chat_prompt()
         self.busy = True
         self._set_thinking_visible(True)
         def work():
             try:
-                reply = self.engine.generate(text, max_tokens=256)
+                reply = self.engine.generate(prompt, max_tokens=384)
                 Clock.schedule_once(lambda dt, answer=reply: self._generation_done(answer, None), 0)
             except Exception as exc:
                 error = str(exc)
