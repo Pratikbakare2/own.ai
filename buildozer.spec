@@ -3,10 +3,11 @@ title = own.ai
 package.name = ownai
 package.domain = ai.own
 source.dir = .
-source.include_exts = py,kv,png,jpg,atlas,ttf,txt,json,gguf
+source.include_exts = py,kv,png,jpg,atlas,ttf,txt,json,gguf,cpp,h
 source.exclude_dirs = .git,.github,__pycache__,.buildozer,bin
 version = 0.1.0
 requirements = python3,kivy
+android.add_libs_arm64_v8a = libs/android-v8/*.so
 orientation = portrait
 fullscreen = 0
 
