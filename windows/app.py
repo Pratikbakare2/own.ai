@@ -74,7 +74,7 @@ def chat():
         return jsonify({"error": "Type a message first."}), 400
     if llm is None:
         return jsonify({"error": "Load a GGUF model first."}), 400
-    messages = [{"role": "system", "content": "You are own.ai, a creative writing and roleplay assistant. Follow the user's requested genre, characters, point of view and continuity. Keep fictional characters adults and interactions consensual. Do not reveal private reasoning; provide the finished response."}]
+    messages = [{"role": "system", "content": "You are own.ai, a creative writing and roleplay assistant. Follow the user's requested genre, characters, point of view and continuity. Keep fictional characters adults and interactions consensual. Do not reveal private chain-of-thought. When useful, provide a brief user-facing explanation of your approach inside <reasoning_summary>...</reasoning_summary>, followed by the finished response. Keep the summary concise and do not include hidden internal reasoning."}]
     with lock:
         recent = history[-12:]
         messages.extend(recent)
@@ -83,10 +83,15 @@ def chat():
         try:
             result = llm.create_chat_completion(messages=messages, max_tokens=384, temperature=0.8, top_p=0.9)
             answer = result["choices"][0]["message"]["content"].strip()
+            import re
+            summary_match = re.search(r"<reasoning_summary>(.*?)</reasoning_summary>", answer, flags=re.IGNORECASE | re.DOTALL)
+            reasoning_summary = summary_match.group(1).strip() if summary_match else ""
+            if summary_match:
+                answer = (answer[:summary_match.start()] + answer[summary_match.end():]).strip()
             history.extend([{"role":"user","content":model_prompt},{"role":"assistant","content":answer}])
             history = history[-100:]
             save_state()
-            return jsonify({"answer": answer})
+            return jsonify({"answer": answer, "reasoning_summary": reasoning_summary})
         except Exception as exc:
             return jsonify({"error": str(exc)}), 500
 
