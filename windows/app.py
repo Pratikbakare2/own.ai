@@ -1,7 +1,7 @@
 from flask import Flask, jsonify, render_template, request
 from pathlib import Path
 from llama_cpp import Llama
-import json, os, threading, webbrowser
+import json, os, threading, webbrowser, uuid, re
 from datetime import datetime
 
 BASE = Path(__file__).resolve().parent
@@ -13,19 +13,59 @@ app.config["MAX_CONTENT_LENGTH"] = 20 * 1024 * 1024
 lock = threading.RLock()
 llm = None
 model_path = ""
+chats = {}
+active_chat_id = None
 history = []
 
+def new_chat_record(title="New chat"):
+    chat_id = uuid.uuid4().hex
+    return {"id": chat_id, "title": title, "created_at": datetime.now().isoformat(timespec="seconds"),
+            "updated_at": datetime.now().isoformat(timespec="seconds"), "messages": []}
+
+def sync_history():
+    global history
+    record = chats.get(active_chat_id) if active_chat_id else None
+    history = record.get("messages", []) if record else []
+
+def save_state():
+    DATA.mkdir(exist_ok=True)
+    STATE_FILE.write_text(json.dumps({
+        "model_path": model_path, "active_chat_id": active_chat_id, "chats": chats
+    }, ensure_ascii=False, indent=2), encoding="utf-8")
+
 def load_state():
-    global model_path, history
+    global model_path, chats, active_chat_id, history
     try:
         state = json.loads(STATE_FILE.read_text(encoding="utf-8"))
         model_path = state.get("model_path", "")
-        history = state.get("history", [])[-100:]
+        if isinstance(state.get("chats"), dict) and state["chats"]:
+            chats = state["chats"]
+            active_chat_id = state.get("active_chat_id") or next(iter(chats))
+        else:
+            old = state.get("history", [])
+            record = new_chat_record("Previous chat" if old else "New chat")
+            record["messages"] = old[-200:]
+            first = next((m.get("content", "") for m in old if m.get("role") == "user"), "")
+            if first:
+                record["title"] = first.replace("\\n", " ")[:48]
+            chats = {record["id"]: record}
+            active_chat_id = record["id"]
     except Exception:
-        pass
+        chats = {}
+    if not chats:
+        record = new_chat_record()
+        chats[record["id"]] = record
+        active_chat_id = record["id"]
+    if active_chat_id not in chats:
+        active_chat_id = next(iter(chats))
+    sync_history()
 
-def save_state():
-    STATE_FILE.write_text(json.dumps({"model_path": model_path, "history": history[-100:]}, ensure_ascii=False, indent=2), encoding="utf-8")
+def list_chat_data():
+    return sorted(
+        [{"id": c["id"], "title": c.get("title", "New chat"),
+          "updated_at": c.get("updated_at", "")} for c in chats.values()],
+        key=lambda x: x["updated_at"], reverse=True
+    )
 
 @app.get("/")
 def index():
@@ -34,6 +74,56 @@ def index():
 @app.get("/api/status")
 def status():
     return jsonify({"loaded": llm is not None, "model": Path(model_path).name if model_path else "", "path": model_path})
+
+@app.get("/api/chats")
+def get_chats():
+    with lock:
+        sync_history()
+        return jsonify({"chats": list_chat_data(), "active_chat_id": active_chat_id,
+                        "messages": chats[active_chat_id]["messages"]})
+
+@app.post("/api/chats/new")
+def create_chat():
+    global active_chat_id
+    with lock:
+        record = new_chat_record()
+        chats[record["id"]] = record
+        active_chat_id = record["id"]
+        sync_history()
+        save_state()
+        return jsonify({"ok": True, "chats": list_chat_data(),
+                        "active_chat_id": active_chat_id, "messages": []})
+
+@app.post("/api/chats/select")
+def select_chat():
+    global active_chat_id
+    chat_id = (request.json or {}).get("chat_id", "")
+    with lock:
+        if chat_id not in chats:
+            return jsonify({"error": "Chat not found"}), 404
+        active_chat_id = chat_id
+        sync_history()
+        save_state()
+        return jsonify({"ok": True, "active_chat_id": active_chat_id,
+                        "messages": chats[chat_id]["messages"]})
+
+@app.delete("/api/chats/<chat_id>")
+def remove_chat(chat_id):
+    global active_chat_id
+    with lock:
+        if chat_id not in chats:
+            return jsonify({"error": "Chat not found"}), 404
+        del chats[chat_id]
+        if not chats:
+            record = new_chat_record()
+            chats[record["id"]] = record
+        if active_chat_id == chat_id:
+            active_chat_id = next(iter(chats))
+        sync_history()
+        save_state()
+        return jsonify({"ok": True, "chats": list_chat_data(),
+                        "active_chat_id": active_chat_id,
+                        "messages": chats[active_chat_id]["messages"]})
 
 @app.post("/api/browse")
 def browse():
@@ -67,44 +157,71 @@ def load_model():
 
 @app.post("/api/chat")
 def chat():
-    global history
     prompt = (request.json or {}).get("message", "").strip()
-    enable_thinking = bool((request.json or {}).get("enable_thinking", False))
     if not prompt:
         return jsonify({"error": "Type a message first."}), 400
     if llm is None:
         return jsonify({"error": "Load a GGUF model first."}), 400
-    messages = [{"role": "system", "content": "You are own.ai, a creative writing and roleplay assistant. Follow the user's requested genre, characters, point of view and continuity. Keep fictional characters adults and interactions consensual. Never output private reasoning, analysis, or <think> tags. Provide only the finished answer. Keep responses complete and continue naturally when the user asks for more."}]
+
+    system_prompt = (
+        "You are own.ai, a helpful creative writing and roleplay assistant. Follow the user's "
+        "requested genre, characters, point of view and continuity. Keep fictional characters "
+        "adults and interactions consensual. Never output private reasoning or <think> tags. "
+        "Return the finished answer only. Be thorough and complete."
+    )
     with lock:
-        recent = history[-12:]
-        messages.extend(recent)
-        model_prompt = prompt
-        messages.append({"role": "user", "content": model_prompt})
+        sync_history()
+        messages = [{"role": "system", "content": system_prompt}]
+        messages.extend(history[-12:])
+        messages.append({"role": "user", "content": prompt})
         try:
-            result = llm.create_chat_completion(messages=messages, max_tokens=1024, temperature=0.8, top_p=0.9)
-            answer = result["choices"][0]["message"]["content"].strip()
-            import re
-            # Never display raw model reasoning. Some Qwen builds put it in <think> tags.
-            answer = re.sub(r"<think>.*?</think>", "", answer, flags=re.IGNORECASE | re.DOTALL).strip()
-            summary_match = re.search(r"<reasoning_summary>(.*?)</reasoning_summary>", answer, flags=re.IGNORECASE | re.DOTALL)
-            reasoning_summary = summary_match.group(1).strip() if summary_match else ""
-            if summary_match:
-                answer = (answer[:summary_match.start()] + answer[summary_match.end():]).strip()
-            answer = re.sub(r"</?think>", "", answer, flags=re.IGNORECASE).strip()
-            history.extend([{"role":"user","content":model_prompt},{"role":"assistant","content":answer}])
-            history = history[-100:]
+            parts = []
+            finish_reason = ""
+            # Continue automatically if the model reaches its output-token limit.
+            for pass_number in range(4):
+                result = llm.create_chat_completion(
+                    messages=messages, max_tokens=1100, temperature=0.8,
+                    top_p=0.9, repeat_penalty=1.1
+                )
+                choice = result["choices"][0]
+                chunk = (choice.get("message", {}).get("content") or "").strip()
+                finish_reason = choice.get("finish_reason", "")
+                if chunk:
+                    parts.append(chunk)
+                    messages.append({"role": "assistant", "content": chunk})
+                if finish_reason != "length" or not chunk:
+                    break
+                messages.append({"role": "user", "content":
+                    "Continue exactly where you stopped. Do not repeat previous text. Finish the answer."})
+
+            answer = "\\n\\n".join(parts).strip()
+            # Remove hidden model reasoning, including an unfinished think block.
+            answer = re.sub(r"<think>.*?</think>", "", answer, flags=re.I | re.S)
+            answer = re.sub(r"<think>.*$", "", answer, flags=re.I | re.S)
+            answer = re.sub(r"</?think>", "", answer, flags=re.I).strip()
+            answer = re.sub(r"<reasoning_summary>.*?</reasoning_summary>", "", answer, flags=re.I | re.S).strip()
+            if not answer:
+                answer = "The model returned no visible answer. Please try again."
+
+            record = chats[active_chat_id]
+            record["messages"].extend([
+                {"role": "user", "content": prompt},
+                {"role": "assistant", "content": answer}
+            ])
+            record["messages"] = record["messages"][-200:]
+            record["updated_at"] = datetime.now().isoformat(timespec="seconds")
+            if record["title"] == "New chat":
+                record["title"] = prompt.replace("\\n", " ")[:48] or "New chat"
+            sync_history()
             save_state()
-            return jsonify({"answer": answer, "reasoning_summary": reasoning_summary})
+            return jsonify({"answer": answer, "truncated": finish_reason == "length"})
         except Exception as exc:
             return jsonify({"error": str(exc)}), 500
 
 @app.post("/api/new")
 def new_chat():
-    global history
-    with lock:
-        history = []
-        save_state()
-    return jsonify({"ok": True})
+    # Backward compatibility with the earlier frontend.
+    return create_chat()
 
 @app.post("/api/import")
 def import_data():
