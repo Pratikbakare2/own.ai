@@ -76,19 +76,58 @@ class OwnAIApp(App):
             state = json.loads(self.state_path.read_text(encoding="utf-8"))
             self.model_path = state.get("model_path", "")
             self.model_name = state.get("model_name", "")
-            self.messages = state.get("messages", [])[-100:]
+            self.chats = state.get("chats", [])
+            self.active_chat_id = state.get("active_chat_id", "")
+            # Migrate older installs that stored one flat messages list.
+            if not self.chats:
+                old_messages = state.get("messages", [])
+                self.chats = [{
+                    "id": datetime.now().strftime("%Y%m%d%H%M%S"),
+                    "title": "Previous chat",
+                    "messages": old_messages[-100:],
+                }]
+            active = next((c for c in self.chats if c.get("id") == self.active_chat_id), None)
+            if active is None:
+                active = self.chats[-1] if self.chats else None
+            if active is None:
+                active = {"id": datetime.now().strftime("%Y%m%d%H%M%S"), "title": "New chat", "messages": []}
+                self.chats.append(active)
+            self.active_chat_id = active["id"]
+            self.messages = active.setdefault("messages", [])
         except Exception:
-            self.model_path, self.messages = "", []
+            self.model_path, self.model_name = "", ""
+            self.chats = [{"id": datetime.now().strftime("%Y%m%d%H%S"), "title": "New chat", "messages": []}]
+            self.active_chat_id = self.chats[0]["id"]
+            self.messages = self.chats[0]["messages"]
 
     def _save_state(self):
         try:
+            active = next((c for c in self.chats if c.get("id") == self.active_chat_id), None)
+            if active is not None:
+                active["messages"] = self.messages[-100:]
             self.state_path.write_text(json.dumps({
                 "model_path": self.model_path,
                 "model_name": self.model_name,
-                "messages": self.messages[-100:],
+                "active_chat_id": self.active_chat_id,
+                "chats": self.chats,
             }, ensure_ascii=False, indent=2), encoding="utf-8")
         except Exception as exc:
             self._log_error("STATE_SAVE_FAILED", exc)
+
+    def new_chat(self):
+        if self.busy:
+            self.message("Please wait", "Finish the current response before starting a new chat.")
+            return
+        chat = {
+            "id": datetime.now().strftime("%Y%m%d%H%M%S%f"),
+            "title": "New chat",
+            "messages": [],
+        }
+        self.chats.append(chat)
+        self.active_chat_id = chat["id"]
+        self.messages = chat["messages"]
+        self._save_state()
+        self.show_chat()
 
     def _log_error(self, event, exc):
         try:
@@ -292,9 +331,14 @@ class OwnAIApp(App):
             font_size=sp(11), color=COLORS["muted"], halign="left",
             size_hint_y=0.38))
         top.add_widget(title_box)
-        menu_btn = Button(text="Home", size_hint_x=None, width=dp(64),
+        new_chat_btn = Button(text="+ New", size_hint_x=None, width=dp(76),
+                              background_normal="", background_color=COLORS["blue"],
+                              color=COLORS["white"], font_size=sp(12))
+        new_chat_btn.bind(on_release=lambda *_: self.new_chat())
+        top.add_widget(new_chat_btn)
+        menu_btn = Button(text="Home", size_hint_x=None, width=dp(54),
                           background_normal="", background_color=COLORS["bg"],
-                          color=COLORS["blue"], font_size=sp(13))
+                          color=COLORS["blue"], font_size=sp(12))
         menu_btn.bind(on_release=lambda *_: self.show_home())
         top.add_widget(menu_btn)
         self.root_box.add_widget(top)
@@ -483,6 +527,9 @@ class OwnAIApp(App):
             self.message("Model not loaded", "Go to Home and tap Load model before chatting.")
             return
         self.messages.append({"role": "user", "text": text, "time": datetime.now().isoformat()})
+        active_chat = next((c for c in self.chats if c.get("id") == self.active_chat_id), None)
+        if active_chat and active_chat.get("title") == "New chat":
+            active_chat["title"] = text[:36] + ("…" if len(text) > 36 else "")
         self._add_message("user", text)
         self.input_box.text = ""
         self._save_state()
