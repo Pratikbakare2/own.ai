@@ -43,8 +43,8 @@ jobs:
       - name: Build Android APK with DailyTask-style Buildozer toolchain
         run: yes | buildozer -v android debug
 
-      # Build the official llama.cpp native libraries for the same Android ABI.
-      # These are a separate integration artifact; the Kivy app does not load them yet.
+      # Build only the llama.cpp runtime libraries required by own.ai.
+      # Do not build the optional CLI/unified app/server/tools on Android.
       - name: Build llama.cpp native libraries for Android ARM64
         run: |
           git clone --depth 1 https://github.com/ggml-org/llama.cpp.git /tmp/llama.cpp
@@ -53,7 +53,6 @@ jobs:
             echo "Android NDK toolchain was not found after the Buildozer setup."
             exit 1
           fi
-          NDK_ROOT="${NDK_TOOLCHAIN%/build/cmake/android.toolchain.cmake}"
           cmake -S /tmp/llama.cpp -B /tmp/llama.cpp/build-android -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_TOOLCHAIN_FILE="$NDK_TOOLCHAIN" \
@@ -65,12 +64,16 @@ jobs:
             -DGGML_OPENMP=OFF \
             -DGGML_LLAMAFILE=OFF \
             -DLLAMA_OPENSSL=OFF \
+            -DLLAMA_BUILD_COMMON=OFF \
+            -DLLAMA_BUILD_TOOLS=OFF \
+            -DLLAMA_BUILD_APP=OFF \
             -DLLAMA_BUILD_EXAMPLES=OFF \
             -DLLAMA_BUILD_TESTS=OFF \
             -DLLAMA_BUILD_SERVER=OFF
           cmake --build /tmp/llama.cpp/build-android --parallel 2
           cmake --install /tmp/llama.cpp/build-android
           find native-libs -type f -name '*.so' -print
+          test -n "$(find native-libs -type f -name 'libllama.so' -print -quit)"
 
       - name: Upload llama.cpp Android ARM64 libraries
         uses: actions/upload-artifact@v4
