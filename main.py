@@ -3,6 +3,7 @@ from pathlib import Path
 from datetime import datetime
 import threading
 from kivy.clock import Clock
+from kivy.core.window import Window
 from kivy.app import App
 from kivy.metrics import dp, sp
 from kivy.utils import get_color_from_hex
@@ -57,7 +58,7 @@ class OwnAIApp(App):
                 self.logger.info("APP_START", "own.ai starting")
             except Exception:
                 self.logger = None
-        self.root_box = BoxLayout(orientation="vertical", padding=dp(12), spacing=dp(8))
+        # Resize the app viewport when the Android keyboard opens so the composer stays visible.\n        Window.softinput_mode = "resize"\n        self.thinking_expanded = False\n        self.thinking_row = None\n        self.root_box = BoxLayout(orientation="vertical", padding=[dp(14), dp(8), dp(14), dp(8)], spacing=dp(8))
         with self.root_box.canvas.before:
             from kivy.graphics import Color, Rectangle
             Color(*COLORS["bg"])
@@ -271,32 +272,166 @@ class OwnAIApp(App):
 
     def show_chat(self):
         self.clear()
-        top = BoxLayout(size_hint_y=None, height=dp(46), spacing=dp(8))
-        top.add_widget(self.heading("Chat", 22))
-        top.add_widget(self.make_button("Home", self.show_home, COLORS["navy"], 40))
+        # Compact ChatGPT-style header.
+        top = BoxLayout(size_hint_y=None, height=dp(48), spacing=dp(8))
+        home_btn = Button(text="‹", size_hint_x=None, width=dp(42),
+                          background_normal="", background_color=COLORS["bg"],
+                          color=COLORS["navy"], font_size=sp(28))
+        home_btn.bind(on_release=lambda *_: self.show_home())
+        top.add_widget(home_btn)
+        title_box = BoxLayout(orientation="vertical", spacing=0)
+        title_box.add_widget(Label(text="own.ai", bold=True, font_size=sp(18),
+                                   color=COLORS["navy"], halign="left",
+                                   size_hint_y=0.62))
+        title_box.add_widget(Label(
+            text=("Offline · Model ready" if self.model_loaded else "Offline AI assistant"),
+            font_size=sp(11), color=COLORS["muted"], halign="left",
+            size_hint_y=0.38))
+        top.add_widget(title_box)
+        menu_btn = Button(text="Home", size_hint_x=None, width=dp(64),
+                          background_normal="", background_color=COLORS["bg"],
+                          color=COLORS["blue"], font_size=sp(13))
+        menu_btn.bind(on_release=lambda *_: self.show_home())
+        top.add_widget(menu_btn)
         self.root_box.add_widget(top)
-        scroll = ScrollView(size_hint=(1, 1))
-        self.chat_list = GridLayout(cols=1, spacing=dp(8), size_hint_y=None, padding=dp(4))
+
+        # Conversation occupies all remaining height and scrolls independently.
+        self.chat_scroll = ScrollView(size_hint=(1, 1), do_scroll_x=False,
+                                      bar_width=dp(3), scroll_type=["bars", "content"])
+        self.chat_list = GridLayout(cols=1, spacing=dp(14), size_hint_y=None,
+                                    padding=[dp(2), dp(12), dp(2), dp(14)])
         self.chat_list.bind(minimum_height=self.chat_list.setter("height"))
-        scroll.add_widget(self.chat_list)
-        self.root_box.add_widget(scroll)
-        for item in self.messages:
-            self._add_message(item.get("role", "assistant"), item.get("text", ""))
-        self.input_box = TextInput(hint_text="Message own.ai…", multiline=True,
-                                   size_hint_y=None, height=dp(88), font_size=sp(16))
-        self.root_box.add_widget(self.input_box)
-        self.root_box.add_widget(self.make_button("Send", self.send_message))
-        if not self.model_path:
-            self.root_box.add_widget(Label(
-                text="Select a GGUF model on the Home screen, then load it before chatting.",
-                size_hint_y=None, height=dp(52), color=COLORS["red"]))
+        self.chat_scroll.add_widget(self.chat_list)
+        self.root_box.add_widget(self.chat_scroll)
+
+        if not self.messages:
+            welcome = Label(
+                text="What can I help you with?",
+                size_hint_y=None, height=dp(100), font_size=sp(23),
+                bold=True, color=COLORS["navy"], halign="center",
+                valign="middle")
+            self.chat_list.add_widget(welcome)
+        else:
+            for item in self.messages:
+                self._add_message(item.get("role", "assistant"), item.get("text", ""))
+
+        # Thinking is a collapsible status row, not a permanent chat message.
+        self.thinking_row = BoxLayout(orientation="vertical", size_hint_y=None,
+                                      height=0, opacity=0, spacing=dp(2))
+        self.thinking_toggle = Button(
+            text="Thinking  ▾", size_hint=(None, None), size=(dp(112), dp(30)),
+            background_normal="", background_color=COLORS["bg"],
+            color=COLORS["muted"], font_size=sp(12))
+        self.thinking_detail = Label(
+            text="Generating a response on this device…",
+            size_hint_y=None, height=dp(0), opacity=0,
+            color=COLORS["muted"], font_size=sp(12), halign="left")
+        self.thinking_toggle.bind(on_release=self.toggle_thinking)
+        self.thinking_row.add_widget(self.thinking_toggle)
+        self.thinking_row.add_widget(self.thinking_detail)
+        self.root_box.add_widget(self.thinking_row)
+        if self.busy:
+            self._set_thinking_visible(True)
+
+        # Composer stays at the bottom of the resized app viewport above the keyboard.
+        composer = BoxLayout(size_hint_y=None, height=dp(58), spacing=dp(8),
+                             padding=[dp(5), dp(4), dp(5), dp(4)])
+        with composer.canvas.before:
+            from kivy.graphics import Color, RoundedRectangle
+            Color(*COLORS["white"])
+            composer.bg = RoundedRectangle(pos=composer.pos, size=composer.size,
+                                           radius=[dp(22)])
+        composer.bind(pos=lambda w, *_: setattr(w.bg, "pos", w.pos),
+                      size=lambda w, *_: setattr(w.bg, "size", w.size))
+        self.input_box = TextInput(
+            hint_text="Message own.ai", multiline=True, size_hint=(1, 1),
+            font_size=sp(15), padding=[dp(12), dp(10), dp(12), dp(8)],
+            background_normal="", background_active="",
+            background_color=(0, 0, 0, 0), foreground_color=COLORS["navy"],
+            cursor_color=COLORS["blue"])
+        composer.add_widget(self.input_box)
+        self.send_btn = Button(
+            text="↑", size_hint=(None, None), size=(dp(44), dp(44)),
+            background_normal="", background_color=COLORS["navy"],
+            color=COLORS["white"], font_size=sp(24), bold=True)
+        self.send_btn.bind(on_release=lambda *_: self.send_message())
+        composer.add_widget(self.send_btn)
+        self.root_box.add_widget(composer)
+
+        if not self.model_loaded:
+            hint = Label(
+                text="Choose and load your GGUF model from Home to start chatting.",
+                size_hint_y=None, height=dp(26), color=COLORS["red"],
+                font_size=sp(10))
+            self.root_box.add_widget(hint)
+        Clock.schedule_once(self._scroll_chat_to_bottom, 0.15)
+
+    def _scroll_chat_to_bottom(self, *_):
+        if hasattr(self, "chat_scroll"):
+            self.chat_scroll.scroll_y = 0
 
     def _add_message(self, role, text):
-        label = Label(text=f"{role.title()}: {text}", size_hint_y=None,
-                      height=dp(max(48, min(160, 24 + len(str(text)) // 2))),
-                      color=COLORS["navy"], halign="left", valign="middle",
-                      text_size=(self.root_box.width - dp(36), None))
-        self.chat_list.add_widget(label)
+        is_user = role == "user"
+        wrapper = BoxLayout(orientation="horizontal", size_hint_y=None,
+                            height=dp(10), padding=[dp(2), 0, dp(2), 0])
+        bubble = BoxLayout(orientation="vertical", size_hint=(None, None),
+                           padding=[dp(13), dp(10), dp(13), dp(10)])
+        bubble_label = Label(
+            text=str(text), color=(COLORS["white"] if is_user else COLORS["navy"]),
+            font_size=sp(15), halign="left", valign="middle",
+            size_hint=(1, None), text_size=(None, None))
+        bubble_label.bind(width=lambda w, *_: setattr(
+            w, "text_size", (max(dp(80), w.width), None)))
+        bubble_label.bind(texture_size=lambda w, size: setattr(
+            w, "height", max(dp(22), size[1])))
+        bubble.add_widget(bubble_label)
+        bubble.bind(minimum_height=bubble.setter("height"))
+        bubble.width = min(self.root_box.width * 0.84, dp(520))
+        bubble.size_hint_x = None
+        with bubble.canvas.before:
+            from kivy.graphics import Color, RoundedRectangle
+            Color(*(COLORS["navy"] if is_user else COLORS["white"]))
+            bubble.bg = RoundedRectangle(pos=bubble.pos, size=bubble.size,
+                                         radius=[dp(17)])
+        bubble.bind(pos=lambda w, *_: setattr(w.bg, "pos", w.pos),
+                    size=lambda w, *_: setattr(w.bg, "size", w.size))
+        if is_user:
+            wrapper.add_widget(Label(size_hint_x=1))
+            wrapper.add_widget(bubble)
+        else:
+            wrapper.add_widget(bubble)
+            wrapper.add_widget(Label(size_hint_x=0.10))
+        wrapper.bind(minimum_height=wrapper.setter("height"))
+        bubble.bind(height=lambda *_: setattr(wrapper, "height", bubble.height + dp(2)))
+        self.chat_list.add_widget(wrapper)
+        Clock.schedule_once(self._scroll_chat_to_bottom, 0.05)
+
+    def toggle_thinking(self, *_):
+        self.thinking_expanded = not self.thinking_expanded
+        self.thinking_toggle.text = "Thinking  ▴" if self.thinking_expanded else "Thinking  ▾"
+        if self.thinking_expanded:
+            self.thinking_row.height = dp(58)
+            self.thinking_detail.height = dp(26)
+            self.thinking_detail.opacity = 1
+        else:
+            self.thinking_row.height = dp(30)
+            self.thinking_detail.height = 0
+            self.thinking_detail.opacity = 0
+
+    def _set_thinking_visible(self, visible):
+        if not self.thinking_row:
+            return
+        if visible:
+            self.thinking_row.opacity = 1
+            self.thinking_row.height = dp(58) if self.thinking_expanded else dp(30)
+            self.thinking_toggle.text = "Thinking  ▴" if self.thinking_expanded else "Thinking  ▾"
+            self.thinking_detail.height = dp(26) if self.thinking_expanded else 0
+            self.thinking_detail.opacity = 1 if self.thinking_expanded else 0
+        else:
+            self.thinking_row.opacity = 0
+            self.thinking_row.height = 0
+            self.thinking_detail.height = 0
+            self.thinking_detail.opacity = 0
 
     def load_model(self):
         if not self.model_path:
@@ -348,7 +483,7 @@ class OwnAIApp(App):
         self.input_box.text = ""
         self._save_state()
         self.busy = True
-        self._add_message("assistant", "Thinking…")
+        self._set_thinking_visible(True)
         def work():
             try:
                 reply = self.engine.generate(text, max_tokens=256)
@@ -360,6 +495,7 @@ class OwnAIApp(App):
 
     def _generation_done(self, reply, error):
         self.busy = False
+        self._set_thinking_visible(False)
         if error:
             self._log_error("GENERATION_FAILED", RuntimeError(error))
             answer = "Error: " + error
