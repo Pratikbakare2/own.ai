@@ -1,7 +1,7 @@
 from flask import Flask, jsonify, render_template, request
 from pathlib import Path
 from llama_cpp import Llama
-import json, os, threading, webbrowser, uuid, re
+import json, os, threading, webbrowser, uuid, re, base64, urllib.request, urllib.error
 from datetime import datetime
 
 BASE = Path(__file__).resolve().parent
@@ -222,6 +222,50 @@ def chat():
 def new_chat():
     # Backward compatibility with the earlier frontend.
     return create_chat()
+
+@app.post("/api/image")
+def generate_image():
+    prompt = (request.json or {}).get("prompt", "").strip()
+    if not prompt:
+        return jsonify({"error": "Enter an image description first."}), 400
+    payload = {
+        "prompt": prompt,
+        "negative_prompt": (request.json or {}).get("negative_prompt", ""),
+        "image_width": 512,
+        "image_height": 512,
+        "inference_steps": 1,
+        "guidance_scale": 1.0,
+        "number_of_images": 1,
+        "use_openvino": False,
+        "use_lcm_lora": False,
+        "use_offline_model": True,
+        "use_tiny_auto_encoder": True,
+        "diffusion_task": "text_to_image",
+        "use_safety_checker": True
+    }
+    try:
+        req = urllib.request.Request(
+            "http://127.0.0.1:8000/api/generate",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST"
+        )
+        with urllib.request.urlopen(req, timeout=900) as response:
+            result = json.loads(response.read().decode("utf-8"))
+        images = result.get("images") or []
+        if not images:
+            return jsonify({"error": result.get("error") or "Image engine returned no image."}), 502
+        raw = base64.b64decode(images[0])
+        output_dir = DATA / "generated_images"
+        output_dir.mkdir(parents=True, exist_ok=True)
+        filename = "ownai_" + datetime.now().strftime("%Y%m%d_%H%M%S") + ".jpg"
+        (output_dir / filename).write_bytes(raw)
+        return jsonify({"image": "data:image/jpeg;base64," + images[0],
+                        "filename": filename, "latency": result.get("latency")})
+    except urllib.error.URLError as exc:
+        return jsonify({"error": "Offline image engine is not running. Start FastSD CPU API on port 8000 first. " + str(exc)}), 503
+    except Exception as exc:
+        return jsonify({"error": str(exc)}), 500
 
 @app.post("/api/import")
 def import_data():
