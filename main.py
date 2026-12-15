@@ -1,6 +1,8 @@
 import json
 from pathlib import Path
 from datetime import datetime
+import threading
+from kivy.clock import Clock
 from kivy.app import App
 from kivy.metrics import dp, sp
 from kivy.utils import get_color_from_hex
@@ -39,7 +41,15 @@ class OwnAIApp(App):
         self.model_path = ""
         self.model_name = ""
         self.messages = []
+        self.engine = None
+        self.model_loaded = False
+        self.busy = False
         self._load_state()
+        try:
+            from model_engine import OfflineModelEngine
+            self.engine = OfflineModelEngine(self.data_dir)
+        except Exception as exc:
+            self._log_error('ENGINE_INIT_FAILED', exc)
         if AppLogger:
             try:
                 self.logger = AppLogger(self.data_dir)
@@ -126,12 +136,13 @@ class OwnAIApp(App):
         self.root_box.add_widget(Label(text=name, size_hint_y=None, height=dp(44),
                                        color=COLORS["navy"], halign="left"))
         self.root_box.add_widget(self.make_button("Choose Qwen3-4B GGUF model", self.choose_model))
+        self.root_box.add_widget(self.make_button("Load model for offline chat", self.load_model, COLORS["navy"]))
         self.root_box.add_widget(self.make_button("Open chat", self.show_chat, COLORS["green"]))
         self.root_box.add_widget(Label(
             text="Target model: Qwen3-4B · GGUF · Q3_K_M\nNo cloud API or internet connection is intended.",
             size_hint_y=None, height=dp(64), color=COLORS["muted"]))
         self.root_box.add_widget(Label(
-            text="Development stage: Android/Kivy app shell. The llama.cpp inference engine is not included yet.",
+            text=("Model is loaded and ready for offline chat." if self.model_loaded else "Select your GGUF file, then tap Load model. First load can take several minutes."),
             size_hint_y=None, height=dp(62), color=COLORS["red"]))
 
     def choose_model(self):
@@ -287,18 +298,80 @@ class OwnAIApp(App):
                       text_size=(self.root_box.width - dp(36), None))
         self.chat_list.add_widget(label)
 
+    def load_model(self):
+        if not self.model_path:
+            self.message("Choose a model", "Select your Qwen3-4B GGUF file first.")
+            return
+        if self.busy:
+            self.message("Please wait", "own.ai is already loading or generating a response.")
+            return
+        if not self.engine:
+            self.message("Engine unavailable", "The offline engine could not be initialized.")
+            return
+        self.busy = True
+        self.message("Loading model", "Copying and loading Qwen3-4B. This may take several minutes and needs several GB of free RAM.")
+        def work():
+            try:
+                local_path = self.engine.load(self.model_path, context_size=2048, threads=4)
+                self.model_path = local_path
+                self.model_name = Path(local_path).name
+                self.model_loaded = True
+                self._save_state()
+                Clock.schedule_once(lambda dt: self._model_load_done(None), 0)
+            except Exception as exc:
+                error = str(exc)
+                Clock.schedule_once(lambda dt, e=error: self._model_load_done(e), 0)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _model_load_done(self, error):
+        self.busy = False
+        if error:
+            self.model_loaded = False
+            self._log_error("MODEL_LOAD_FAILED", RuntimeError(error))
+            self.message("Model load failed", error)
+        else:
+            self.message("Model ready", "Qwen3-4B is loaded. Chat can now run offline.")
+            self.show_home()
+
     def send_message(self):
         text = self.input_box.text.strip()
         if not text:
             return
+        if self.busy:
+            self.message("Please wait", "The model is still working.")
+            return
+        if not self.model_loaded or not self.engine:
+            self.message("Model not loaded", "Go to Home and tap Load model before chatting.")
+            return
         self.messages.append({"role": "user", "text": text, "time": datetime.now().isoformat()})
         self._add_message("user", text)
         self.input_box.text = ""
-        reply = ("The app interface is ready, but the offline llama.cpp engine has not been added yet. "
-                 "This build does not generate AI answers yet.")
-        self.messages.append({"role": "assistant", "text": reply, "time": datetime.now().isoformat()})
-        self._add_message("assistant", reply)
         self._save_state()
+        self.busy = True
+        self._add_message("assistant", "Thinking…")
+        def work():
+            try:
+                reply = self.engine.generate(text, max_tokens=256)
+                Clock.schedule_once(lambda dt, answer=reply: self._generation_done(answer, None), 0)
+            except Exception as exc:
+                error = str(exc)
+                Clock.schedule_once(lambda dt, e=error: self._generation_done(None, e), 0)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _generation_done(self, reply, error):
+        self.busy = False
+        if error:
+            self._log_error("GENERATION_FAILED", RuntimeError(error))
+            answer = "Error: " + error
+        else:
+            answer = reply
+        self.messages.append({"role": "assistant", "text": answer, "time": datetime.now().isoformat()})
+        self._save_state()
+        if hasattr(self, "chat_list"):
+            self.chat_list.clear_widgets()
+            for item in self.messages:
+                self._add_message(item.get("role", "assistant"), item.get("text", ""))
+
 
 if __name__ == "__main__":
     OwnAIApp().run()
