@@ -16,8 +16,6 @@ class OfflineModelEngine:
     def prepare_model_file(self, selected_path):
         selected_path = str(selected_path or "")
         if selected_path.startswith("content://"):
-            if self.model_file.exists() and self.model_file.stat().st_size > 0:
-                return str(self.model_file)
             from jnius import autoclass
             PythonActivity = autoclass("org.kivy.android.PythonActivity")
             uri = autoclass("android.net.Uri").parse(selected_path)
@@ -67,6 +65,8 @@ class OfflineModelEngine:
         return self.bridge
 
     def load(self, selected_path, context_size=2048, threads=4):
+        # Unload before replacing the cached GGUF with a newly selected model.
+        self.unload()
         model_path = self.prepare_model_file(selected_path)
         bridge = self._load_libraries()
         ok = bridge.ownai_load_model(os.fsencode(model_path), int(context_size), int(threads))
