@@ -238,7 +238,7 @@ def generate_image():
         "number_of_images": 1,
         "use_openvino": False,
         "use_lcm_lora": False,
-        "use_offline_model": True,
+        "use_offline_model": False,
         "use_tiny_auto_encoder": True,
         "diffusion_task": "text_to_image",
         "use_safety_checker": True
