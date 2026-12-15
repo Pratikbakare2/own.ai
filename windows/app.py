@@ -172,15 +172,15 @@ def chat():
     with lock:
         sync_history()
         messages = [{"role": "system", "content": system_prompt}]
-        messages.extend(history[-12:])
+        messages.extend(history[-8:])  # Only the selected conversation is ever added to the prompt.
         messages.append({"role": "user", "content": prompt})
         try:
             parts = []
             finish_reason = ""
-            # Continue automatically if the model reaches its output-token limit.
+            # Up to 4 passes of 1,536 tokens each; bounded by the 4,096-token context window.
             for pass_number in range(4):
                 result = llm.create_chat_completion(
-                    messages=messages, max_tokens=1100, temperature=0.8,
+                    messages=messages, max_tokens=1536, temperature=0.8,
                     top_p=0.9, repeat_penalty=1.1
                 )
                 choice = result["choices"][0]
