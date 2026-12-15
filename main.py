@@ -297,25 +297,87 @@ class OwnAIApp(App):
             self._save_training_dataset()
             self.show_training_data()
 
+    def _story_text(self, item):
+        if isinstance(item, str):
+            return item.strip()
+        if not isinstance(item, dict):
+            return ""
+        # Common story-generation dataset field names, in preference order.
+        for key in ("story", "text", "content", "output", "completion",
+                    "response", "assistant", "body", "full_text"):
+            value = item.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+        # Chat-style records: join assistant turns into one story.
+        messages = item.get("messages", item.get("conversations", item.get("dialogue")))
+        if isinstance(messages, list):
+            parts = []
+            for message in messages:
+                if not isinstance(message, dict):
+                    continue
+                role = str(message.get("role", message.get("from", ""))).lower()
+                value = message.get("content", message.get("value", message.get("text", "")))
+                if isinstance(value, str) and value.strip() and role in ("assistant", "gpt", "bot"):
+                    parts.append(value.strip())
+            if parts:
+                return "\\n\\n".join(parts)
+        return ""
+
     def _normalize_training_json(self, data):
         if isinstance(data, dict):
-            data = data.get("examples", data.get("data", [data]))
+            data = data.get("examples", data.get("data", data.get("records", [data])))
         if not isinstance(data, list):
-            raise ValueError("Expected a JSON list of examples.")
+            raise ValueError("Expected a JSON list or an object containing examples/data.")
         rows = []
         for item in data:
-            if not isinstance(item, dict):
-                continue
-            q = item.get("instruction", item.get("question", item.get("prompt", "")))
-            a = item.get("output", item.get("answer", item.get("response", "")))
-            c = item.get("input", item.get("context", ""))
-            if str(q).strip() and str(a).strip():
-                rows.append({"instruction": str(q).strip(), "input": str(c).strip(),
-                             "output": str(a).strip(),
-                             "approved_for_context": bool(item.get("approved_for_context", False))})
+            if isinstance(item, dict):
+                q = item.get("instruction", item.get("question", item.get("prompt", "")))
+                a = item.get("output", item.get("answer", item.get("response", "")))
+                c = item.get("input", item.get("context", ""))
+                if not str(a).strip():
+                    a = self._story_text(item)
+                    if a and not str(q).strip():
+                        q = "Write or continue a fictional adult roleplay story in the requested style."
+                if str(q).strip() and str(a).strip():
+                    rows.append({"instruction": str(q).strip(), "input": str(c).strip(),
+                                 "output": str(a).strip(),
+                                 "approved_for_context": bool(item.get("approved_for_context", False))})
         if not rows:
-            raise ValueError("No valid question-and-answer examples found.")
+            raise ValueError("No usable story or instruction/output examples were found.")
         return rows
+
+    def _import_training_stream(self, source, filename):
+        name = str(filename).lower()
+        if name.endswith(".jsonl") or name.endswith(".ndjson"):
+            rows = []
+            # Keep the phone responsive: the current Training Data screen and
+            # local state are designed for a curated set, not million-row corpora.
+            max_rows = 2000
+            for line_number, line in enumerate(source, 1):
+                if not line.strip():
+                    continue
+                try:
+                    item = json.loads(line)
+                except Exception as exc:
+                    raise ValueError("Invalid JSONL at line {}: {}".format(line_number, exc))
+                if isinstance(item, dict):
+                    normalized = self._normalize_training_json([item])
+                elif isinstance(item, str) and item.strip():
+                    normalized = [{
+                        "instruction": "Write or continue a fictional adult roleplay story in the requested style.",
+                        "input": "", "output": item.strip(), "approved_for_context": False
+                    }]
+                else:
+                    normalized = []
+                rows.extend(normalized)
+                if len(rows) >= max_rows:
+                    rows = rows[:max_rows]
+                    break
+            if not rows:
+                raise ValueError("No usable story records found in this JSONL file.")
+            return rows, len(rows) >= max_rows
+        data = json.load(source)
+        return self._normalize_training_json(data), False
 
     def import_training_json(self):
         if self._is_android():
@@ -325,36 +387,45 @@ class OwnAIApp(App):
                 Intent = autoclass("android.content.Intent")
                 intent = Intent(Intent.ACTION_OPEN_DOCUMENT)
                 intent.addCategory(Intent.CATEGORY_OPENABLE)
-                intent.setType("application/json")
+                intent.setType("*/*")
+                intent.putExtra(Intent.EXTRA_TITLE, "Choose a .json or .jsonl training file")
                 activity.bind(on_activity_result=self._on_training_import_result)
                 autoclass("org.kivy.android.PythonActivity").mActivity.startActivityForResult(intent, 1702)
                 return
             except Exception as exc:
                 self.message("Import unavailable", str(exc))
                 return
-        chooser = FileChooserListView(path=str(Path.home()), filters=["*.json"], dirselect=False)
+        chooser = FileChooserListView(path=str(Path.home()),
+                                      filters=["*.json", "*.jsonl", "*.ndjson"], dirselect=False)
         panel = BoxLayout(orientation="vertical", spacing=dp(8), padding=dp(8))
         panel.add_widget(chooser)
-        popup = Popup(title="Import JSON", content=panel, size_hint=(0.95, 0.85))
+        popup = Popup(title="Import JSON or JSONL", content=panel, size_hint=(0.95, 0.85))
         choose = Button(text="Import selected file", size_hint_y=None, height=dp(44))
         def do_import(*_):
             if chooser.selection:
                 self._import_training_path(chooser.selection[0], popup)
             else:
-                self.message("Select a file", "Choose a JSON file first.")
+                self.message("Select a file", "Choose a .json or .jsonl file first.")
         choose.bind(on_release=do_import)
         panel.add_widget(choose)
         popup.open()
 
+    def _finish_training_import(self, rows, truncated=False, popup=None):
+        self.training_examples.extend(rows)
+        self._save_training_dataset()
+        if popup:
+            popup.dismiss()
+        note = "Imported {} examples.".format(len(rows))
+        if truncated:
+            note += "\\nStopped at 2,000 examples to protect phone memory and keep the app responsive."
+        self.message("Import complete", note)
+        self.show_training_data()
+
     def _import_training_path(self, path, popup=None):
         try:
-            rows = self._normalize_training_json(json.loads(Path(path).read_text(encoding="utf-8")))
-            self.training_examples.extend(rows)
-            self._save_training_dataset()
-            if popup:
-                popup.dismiss()
-            self.message("Import complete", "Imported {} examples.".format(len(rows)))
-            self.show_training_data()
+            with open(path, "r", encoding="utf-8-sig") as source:
+                rows, truncated = self._import_training_stream(source, path)
+            self._finish_training_import(rows, truncated, popup)
         except Exception as exc:
             self.message("Import failed", str(exc))
 
@@ -366,22 +437,28 @@ class OwnAIApp(App):
             pass
         if request_code != 1702 or result_code != -1 or intent is None:
             return
+        pfd = None
         try:
             from jnius import autoclass
             uri = intent.getData()
+            if uri is None:
+                return
+            filename = self._get_document_name(uri)
+            if not filename.lower().endswith((".json", ".jsonl", ".ndjson")):
+                raise ValueError("Please select a .json, .jsonl or .ndjson file.")
             pfd = autoclass("org.kivy.android.PythonActivity").mActivity.getContentResolver().openFileDescriptor(uri, "r")
             fd = os.dup(pfd.getFd())
-            try:
-                with os.fdopen(fd, "r", encoding="utf-8") as source:
-                    rows = self._normalize_training_json(json.load(source))
-            finally:
-                pfd.close()
-            self.training_examples.extend(rows)
-            self._save_training_dataset()
-            self.message("Import complete", "Imported {} examples.".format(len(rows)))
-            self.show_training_data()
+            with os.fdopen(fd, "r", encoding="utf-8-sig") as source:
+                rows, truncated = self._import_training_stream(source, filename)
+            self._finish_training_import(rows, truncated)
         except Exception as exc:
             self.message("Import failed", str(exc))
+        finally:
+            if pfd is not None:
+                try:
+                    pfd.close()
+                except Exception:
+                    pass
 
     def export_training_json(self):
         if not self.training_examples:
