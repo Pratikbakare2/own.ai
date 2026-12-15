@@ -74,7 +74,8 @@ jobs:
           LIBDIR="$(find native-libs -type f -name 'libllama.so' -printf '%h\n' -quit)"
           test -n "$LIBDIR"
           echo "Native library directory: $LIBDIR"
-          "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++" \
+          NDK_ROOT="$(dirname "$(dirname "$(dirname "$NDK_TOOLCHAIN")")")"
+          "$NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++" \
             --target=aarch64-linux-android28 \
             -fPIC -shared -O2 -std=c++17 \
             -I/tmp/llama.cpp/include \
