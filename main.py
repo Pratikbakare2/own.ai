@@ -213,7 +213,7 @@ class OwnAIApp(App):
             size_hint_y=None, height=dp(48), color=COLORS["muted"]))
         actions = BoxLayout(size_hint_y=None, height=dp(46), spacing=dp(6))
         actions.add_widget(self.make_button("+ Add", self.add_training_example, height=44))
-        actions.add_widget(self.make_button("Import JSON", self.import_training_json, COLORS["navy"], 44))
+        actions.add_widget(self.make_button("Import JSON/JSONL", self.import_training_json, COLORS["navy"], 44))
         actions.add_widget(self.make_button("Export JSON", self.export_training_json, COLORS["green"], 44))
         self.root_box.add_widget(actions)
         self.root_box.add_widget(Label(
