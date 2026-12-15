@@ -11,7 +11,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-22.04
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
@@ -40,17 +40,16 @@ jobs:
           python -m pip install --upgrade pip setuptools wheel
           python -m pip install "Cython==0.29.36" "buildozer==1.5.0"
 
-      - name: Build Android APK with DailyTask-style Buildozer toolchain
+      # First Buildozer pass provisions the Android SDK/NDK used below.
+      - name: Prepare Android SDK and NDK
         run: yes | buildozer -v android debug
 
-      # Build only the llama.cpp runtime libraries required by own.ai.
-      # Do not build the optional CLI/unified app/server/tools on Android.
-      - name: Build llama.cpp native libraries for Android ARM64
+      - name: Build llama.cpp ARM64 runtime and own.ai bridge
         run: |
           git clone --depth 1 https://github.com/ggml-org/llama.cpp.git /tmp/llama.cpp
           NDK_TOOLCHAIN="$(find "$HOME/.buildozer" -path '*/build/cmake/android.toolchain.cmake' -print -quit)"
           if [ -z "$NDK_TOOLCHAIN" ]; then
-            echo "Android NDK toolchain was not found after the Buildozer setup."
+            echo "Android NDK toolchain was not found."
             exit 1
           fi
           cmake -S /tmp/llama.cpp -B /tmp/llama.cpp/build-android -G Ninja \
@@ -72,21 +71,41 @@ jobs:
             -DLLAMA_BUILD_SERVER=OFF
           cmake --build /tmp/llama.cpp/build-android --parallel 2
           cmake --install /tmp/llama.cpp/build-android
-          find native-libs -type f -name '*.so' -print
-          test -n "$(find native-libs -type f -name 'libllama.so' -print -quit)"
+          LIBDIR="$(find native-libs -type f -name 'libllama.so' -printf '%h\n' -quit)"
+          test -n "$LIBDIR"
+          echo "Native library directory: $LIBDIR"
+          "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++" \
+            --target=aarch64-linux-android28 \
+            -fPIC -shared -O2 -std=c++17 \
+            -I/tmp/llama.cpp/include \
+            -I/tmp/llama.cpp/ggml/include \
+            ownai_bridge.cpp -L"$LIBDIR" \
+            -Wl,--no-as-needed -lllama -lggml -lggml-base -lggml-cpu \
+            -Wl,-soname,libownai_bridge.so \
+            -o "$GITHUB_WORKSPACE/libownai_bridge.so"
+          mkdir -p libs/android-v8
+          find native-libs -type f -name '*.so' -exec cp {} libs/android-v8/ \;
+          cp libownai_bridge.so libs/android-v8/
+          echo "Bundled Android libraries:"
+          ls -lh libs/android-v8/
+          test -f libs/android-v8/libllama.so
+          test -f libs/android-v8/libownai_bridge.so
 
-      - name: Upload llama.cpp Android ARM64 libraries
-        uses: actions/upload-artifact@v4
-        with:
-          name: own-ai-llama-cpp-arm64-native-libs
-          path: native-libs/
-          if-no-files-found: error
-          retention-days: 14
+      - name: Build APK with bundled offline inference engine
+        run: yes | buildozer -v android debug
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: own-ai-arm64-debug-apk
           path: bin/*.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload native libraries for diagnostics
+        uses: actions/upload-artifact@v4
+        with:
+          name: own-ai-llama-cpp-arm64-native-libs
+          path: libs/android-v8/*.so
           if-no-files-found: error
           retention-days: 14
