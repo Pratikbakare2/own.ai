@@ -48,9 +48,13 @@ const char * ownai_generate(const char * user_text, int max_tokens) {
     if (!g_model || !g_ctx) { g_error = "Load a GGUF model first."; return nullptr; }
     if (!user_text) { g_error = "Message is empty."; return nullptr; }
 
-    std::string prompt = "<|im_start|>system\nYou are own.ai, a helpful assistant. Answer clearly and accurately. Do not show private reasoning. Give only the final answer. /no_think<|im_end|>\n<|im_start|>user\n";
-    prompt += user_text;
-    prompt += "<|im_end|>\n<|im_start|>assistant\n";
+    // Each call receives a complete ChatML conversation from Python.
+    // Clear the previous KV cache so unrelated chats cannot contaminate this turn.
+    llama_memory_clear(llama_get_memory(g_ctx), true);
+    std::string prompt = user_text;
+    if (prompt.find("<|im_start|>assistant") == std::string::npos) {
+        prompt += "\n<|im_start|>assistant\n";
+    }
 
     const llama_vocab * vocab = llama_model_get_vocab(g_model);
     std::vector<llama_token> tokens(std::max<size_t>(prompt.size() + 16, 2048));
