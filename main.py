@@ -58,7 +58,11 @@ class OwnAIApp(App):
                 self.logger.info("APP_START", "own.ai starting")
             except Exception:
                 self.logger = None
-        # Resize the app viewport when the Android keyboard opens so the composer stays visible.\n        Window.softinput_mode = "resize"\n        self.thinking_expanded = False\n        self.thinking_row = None\n        self.root_box = BoxLayout(orientation="vertical", padding=[dp(14), dp(8), dp(14), dp(8)], spacing=dp(8))
+        # Resize the app viewport when the Android keyboard opens so the composer stays visible.
+        Window.softinput_mode = "resize"
+        self.thinking_expanded = False
+        self.thinking_row = None
+        self.root_box = BoxLayout(orientation="vertical", padding=[dp(14), dp(8), dp(14), dp(8)], spacing=dp(8))
         with self.root_box.canvas.before:
             from kivy.graphics import Color, Rectangle
             Color(*COLORS["bg"])
