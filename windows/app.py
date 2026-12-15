@@ -69,6 +69,7 @@ def load_model():
 def chat():
     global history
     prompt = (request.json or {}).get("message", "").strip()
+    enable_thinking = bool((request.json or {}).get("enable_thinking", False))
     if not prompt:
         return jsonify({"error": "Type a message first."}), 400
     if llm is None:
@@ -77,11 +78,12 @@ def chat():
     with lock:
         recent = history[-12:]
         messages.extend(recent)
-        messages.append({"role": "user", "content": prompt})
+        model_prompt = prompt + ("\n/think" if enable_thinking else "\n/no_think")
+        messages.append({"role": "user", "content": model_prompt})
         try:
             result = llm.create_chat_completion(messages=messages, max_tokens=384, temperature=0.8, top_p=0.9)
             answer = result["choices"][0]["message"]["content"].strip()
-            history.extend([{"role":"user","content":prompt},{"role":"assistant","content":answer}])
+            history.extend([{"role":"user","content":model_prompt},{"role":"assistant","content":answer}])
             history = history[-100:]
             save_state()
             return jsonify({"answer": answer})
